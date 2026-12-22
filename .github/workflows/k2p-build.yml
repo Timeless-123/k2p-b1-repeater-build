@@ -42,7 +42,7 @@ jobs:
           cd "$HOME/asuswrt-k2p"
           grep -n "RT-AC1200G+" release/src-rt/target.mak | grep "REPEATER=y" | grep "DISABLE_REPEATER_UI=n"
 
-      - name: Patch toolchain and www/Makefile
+      - name: Patch toolchain (keep AUTODICT=y so LnxDictPrep builds the UI dictionary)
         run: |
           SRC="$HOME/asuswrt-k2p/release/src-rt-9.x/src"
           T="$SRC/toolchains/hndtools-arm-linux-2.6.36-uclibc-4.5.3"
@@ -56,8 +56,8 @@ jobs:
           done
           sudo mkdir -p /projects/hnd/tools/linux
           sudo ln -sfn "$T" /projects/hnd/tools/linux/hndtools-arm-linux-2.6.36-uclibc-4.5.3
-          sed -i 's/^ifeq (\$(RTCONFIG_AUTODICT), y)$/ifeq ($(RTCONFIG_AUTODICT), n)/' "$SRC/router/www/Makefile"
-          grep -n "RTCONFIG_AUTODICT" "$SRC/router/www/Makefile" | head -1
+          grep -n "ifeq (\$(RTCONFIG_AUTODICT), y)" "$SRC/router/www/Makefile" | head -1
+          grep -n "RTCONFIG_AUTODICT" "$SRC/router/www/Makefile" | head -2
 
       - name: Build
         run: |
@@ -77,6 +77,19 @@ jobs:
           sha256sum "$SRC"/image/*.trx 2>/dev/null || true
           echo "===== build.log tail ====="
           tail -n 40 "$HOME/build.log" 2>/dev/null || true
+
+      - name: Verify UI dictionary step ran
+        if: always()
+        run: |
+          echo "===== LnxDictPrep / dict lines in build.log ====="
+          grep -n -i "DictPrep\|gendict\|dict_prep\|dictenum" "$HOME/build.log" | head -20 || true
+          echo "===== dict files ====="
+          find "$HOME/asuswrt-k2p" -name "CN.dict" 2>/dev/null | head -5
+          for f in $(find "$HOME/asuswrt-k2p" -name "CN.dict" 2>/dev/null | head -3); do
+            echo "-- $f"; ls -la "$f"; head -c 64 "$f" | od -c | head -4
+          done
+          echo "===== dict_prep.txt ====="
+          cat "$HOME/asuswrt-k2p/release/src-rt-9.x/src/image/dict_prep.txt" 2>/dev/null | tail -20 || true
 
       - name: Upload firmware artifact
         if: success()
