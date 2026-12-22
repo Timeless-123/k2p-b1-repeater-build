@@ -1,0 +1,103 @@
+name: Build K2P B1 Asuswrt (Repeater enabled)
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [ main ]
+    paths:
+      - '.github/workflows/k2p-build.yml'
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 360
+    steps:
+      - name: Free disk space
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL \
+                      /usr/local/share/boost /usr/share/swift /usr/local/.ghcup /opt/az /usr/lib/mono 2>/dev/null || true
+          df -h /
+
+      - name: Install build dependencies
+        run: |
+          sudo dpkg --add-architecture i386
+          sudo apt-get update
+          sudo apt-get install -y g++ libncurses5-dev libelf1:i386 lib32stdc++6 autoconf \
+            libtool libtool-bin bison flex autopoint xsltproc docbook-xsl intltool \
+            pkg-config gperf texinfo git rsync
+          df -h /
+
+      - name: Clone source (keep full .git for git describe)
+        run: |
+          git clone https://github.com/unknownbaka/Asuswrt-K2P.git "$HOME/asuswrt-k2p"
+          cd "$HOME/asuswrt-k2p"
+          git log -1 --oneline
+          du -sh .
+
+      - name: Verify repeater flags in target.mak
+        run: |
+          cd "$HOME/asuswrt-k2p"
+          grep -n "RT-AC1200G+" release/src-rt/target.mak | grep "REPEATER=y" | grep "DISABLE_REPEATER_UI=n"
+
+      - name: Patch toolchain and www/Makefile
+        run: |
+          SRC="$HOME/asuswrt-k2p/release/src-rt-9.x/src"
+          T="$SRC/toolchains/hndtools-arm-linux-2.6.36-uclibc-4.5.3"
+          L="$T/libexec/gcc/arm-brcm-linux-uclibcgnueabi/4.5.3"
+          for f in cc1 cc1plus collect2; do ln -sf "$L/$f" "$T/bin/$f"; done
+          mkdir -p "$T/tc-hosttools-disabled"
+          for f in tar aclocal aclocal-1.11 autoconf autoheader autom4te automake \
+                   automake-1.11 autoreconf autoscan autoupdate ifnames libtool \
+                   libtoolize m4; do
+            [ -e "$T/bin/$f" ] && mv "$T/bin/$f" "$T/tc-hosttools-disabled/"
+          done
+          sudo mkdir -p /projects/hnd/tools/linux
+          sudo ln -sfn "$T" /projects/hnd/tools/linux/hndtools-arm-linux-2.6.36-uclibc-4.5.3
+          sed -i 's/^ifeq (\$(RTCONFIG_AUTODICT), y)$/ifeq ($(RTCONFIG_AUTODICT), n)/' "$SRC/router/www/Makefile"
+          grep -n "RTCONFIG_AUTODICT" "$SRC/router/www/Makefile" | head -1
+
+      - name: Build
+        run: |
+          SRC="$HOME/asuswrt-k2p/release/src-rt-9.x/src"
+          T="$SRC/toolchains/hndtools-arm-linux-2.6.36-uclibc-4.5.3"
+          cd "$SRC"
+          export PATH="$T/bin:$PATH"
+          export LD_LIBRARY_PATH="$T/lib"
+          set -o pipefail
+          ( make RT-AC1200G+ -j4 || make RT-AC1200G+ ) 2>&1 | tee "$HOME/build.log"
+
+      - name: Collect artifacts
+        if: always()
+        run: |
+          SRC="$HOME/asuswrt-k2p/release/src-rt-9.x/src"
+          ls -lh "$SRC"/image/*.trx 2>/dev/null || true
+          sha256sum "$SRC"/image/*.trx 2>/dev/null || true
+          echo "===== build.log tail ====="
+          tail -n 40 "$HOME/build.log" 2>/dev/null || true
+
+      - name: Upload firmware artifact
+        if: success()
+        uses: actions/upload-artifact@v4
+        with:
+          name: k2p-b1-asuswrt-repeater
+          path: |
+            /home/runner/asuswrt-k2p/release/src-rt-9.x/src/image/*.trx
+            /home/runner/build.log
+          if-no-files-found: error
+
+      - name: Publish release asset
+        if: success()
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          SRC="$HOME/asuswrt-k2p/release/src-rt-9.x/src"
+          TRX=$(ls "$SRC"/image/*.trx | head -1)
+          TAG="build-$(date +%Y%m%d-%H%M%S)"
+          cp "$TRX" "$HOME/$(basename "$TRX")"
+          sha256sum "$HOME/$(basename "$TRX")" > "$HOME/SHA256SUMS.txt"
+          gh release create "$TAG" "$HOME/$(basename "$TRX")" "$HOME/SHA256SUMS.txt" \
+            -R "${{ github.repository }}" -t "K2P B1 repeater build $TAG" \
+            -n "Auto build of RT-AC1200G+ firmware with REPEATER=y / DISABLE_REPEATER_UI=n"
